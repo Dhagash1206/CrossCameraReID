@@ -10,7 +10,7 @@ from PersonReid.ReidPipeline import run_pipeline  # noqa: E402
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Multi-camera person ReID (YOLO + ByteTrack + OSNet)")
+    parser = argparse.ArgumentParser(description="Multi-camera person ReID (YOLO + ByteTrack + OSNet + cross-camera association)")
     parser.add_argument("sources", nargs="+", help="One synchronised source per camera: video file, webcam index or RTSP URL")
     parser.add_argument("--config", default="Configs/Default.yaml", help="YAML config; CLI flags override it")
     parser.add_argument("--output", default="Outputs", help="Directory for videos, Tracks.csv, Summary.json, Gallery/")
@@ -20,6 +20,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--device", help="auto | cpu | mps | cuda:0")
     parser.add_argument("--max-frames", type=int, default=None)
     parser.add_argument("--show", action="store_true", help="Show live mosaic window (press q to quit)")
+    parser.add_argument("--save-features", action="store_true",
+                        help="Also write FeatureCache.npz for EvaluateReid.py --replay and TuneAssociation.py")
     return parser.parse_args()
 
 
@@ -33,7 +35,10 @@ def main() -> None:
         "device": args.device,
     }
     config = replace(config, **{key: value for key, value in overrides.items() if value is not None})
-    run_pipeline(args.sources, args.output, config, show=args.show, max_frames=args.max_frames)
+    run_pipeline(
+        args.sources, args.output, config, show=args.show, max_frames=args.max_frames,
+        save_features=args.save_features,
+    )
 
 
 if __name__ == "__main__":

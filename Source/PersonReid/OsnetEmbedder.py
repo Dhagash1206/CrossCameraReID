@@ -11,13 +11,17 @@ def l2_normalize(vectors: np.ndarray) -> np.ndarray:
 class OSNetEmbedder:
     """OSNet appearance encoder (via BoxMOT) producing L2-normalised person embeddings."""
 
-    def __init__(self, weights_path: str, device: str, flip_augmentation: bool = True):
+    def __init__(self, weights_path: str, device: str, flip_augmentation: bool = True, half: bool = False):
         from boxmot.reid.core.runtime import ReID
 
         weights = Path(weights_path).resolve()
         weights.parent.mkdir(parents=True, exist_ok=True)
-        # BoxMOT downloads known checkpoints (e.g. osnet_x0_25_msmt17.pt) on first use
-        self.model = ReID(weights=weights, device=device, half=False)
+        # BoxMOT downloads known checkpoints (e.g. osnet_x0_25_msmt17.pt) on first use and picks
+        # the runtime (PyTorch, ONNX Runtime, Core ML, TensorRT, ...) from the file suffix.
+        # ONNX Runtime has no MPS provider; on CPU it still uses Core ML acceleration on macOS
+        if device == "mps" and weights.suffix == ".onnx":
+            device = "cpu"
+        self.model = ReID(weights=weights, device=device, half=half and device.startswith("cuda"))
         self.flip_augmentation = flip_augmentation
 
     @staticmethod
@@ -34,7 +38,7 @@ class OSNetEmbedder:
         if not crops:
             return np.empty((0, 0), dtype=np.float32)
         if not self.flip_augmentation:
-            return self.model(crops)
+            return l2_normalize(self.model(crops))
         # Test-time augmentation: average original and mirrored views in a single batch
         mirrored = [np.ascontiguousarray(crop[:, ::-1]) for crop in crops]
         features = self.model(crops + mirrored)

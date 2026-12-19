@@ -1,11 +1,15 @@
 # Multi-camera ReID pipeline settings. Any key from PipelineConfig can be set here.
 
 # Detection / per-camera tracking
-detector_weights: Weights/yolo11n.pt
-tracker_config: bytetrack.yaml
-detection_confidence: 0.4
-inference_image_size: 640
+detector_weights: Weights/yolo11n.pt   # or an export from ExportModels.py
+tracker_config: bytetrack.yaml         # bytetrack.yaml, botsort.yaml or ocsort.yaml
+detection_confidence: 0.4              # boxes above this start and confirm tracks
+tracker_low_confidence: 0.1            # weaker boxes only extend existing tracks
+inference_image_size: 640              # capped at the source resolution...
+upscale_small_frames: false            # ...unless this is true
 frame_stride: 1
+half_precision: false                  # FP16 on CUDA
+prefetch_frames: 8                     # frames each camera decodes ahead on its own thread
 
 # Appearance embeddings (OSNet via BoxMOT, auto-downloaded on first run)
 reid_weights: Weights/osnet_x0_25_msmt17.pt
@@ -13,6 +17,8 @@ flip_augmentation: true
 min_crop_height: 64
 min_embedding_confidence: 0.5
 max_occlusion_ratio: 0.3
+ideal_crop_height: 256                 # crop quality saturates at this height
+border_margin_pixels: 4                # boxes this close to the frame edge are truncated people
 
 # Cross-camera identity association
 min_track_hits_before_match: 8
@@ -21,20 +27,49 @@ top_k_similarities: 3
 local_track_embedding_buffer: 30
 global_gallery_size: 100
 gallery_update_interval: 5
+sparse_embedding: true                 # linked tracks are embedded only for gallery updates
+gallery_outlier_similarity: 0.3
+discriminative_gallery_updates: true   # galleries only learn views closest to their own identity
 local_track_ttl_frames: 60
+separation_max_overlap: 0.5            # boxes overlapping more may be one person (duplicates)
+cannot_link_min_frames: 3              # frames two IDs must be seen clearly apart to never merge
+ambiguity_margin: 0.04                 # defer links while two identities score this close
+max_deferral_frames: 15
+switch_similarity_threshold: 0.8       # cut a track when consecutive view windows differ (0 = off)
+switch_window_embeddings: 4
 
-# Identity consolidation
+# Identity consolidation (constrained agglomerative clustering)
 merge_interval_frames: 100
-merge_similarity_threshold: 0.75
+merge_similarity_threshold: 0.75       # prototype cosine, when reranking is off
+consolidation_reranking: true
+rerank_merge_threshold: 0.45           # k-reciprocal re-ranked similarity
+consolidation_samples_per_identity: 20
+reranking_k1: 20
+reranking_k2: 6
+reranking_lambda: 0.3
 
-# Floor plan / spatial gating (set floor_calibration to enable)
+# Global refinement (re-cluster all track segments after the run; reports use refined IDs)
+global_refinement: true
+refinement_similarity_threshold: 0.6
+refinement_min_embeddings: 5
+refinement_conflict_tolerance: 0.02
+
+# Camera topology (learned transit times between cameras)
+topology_min_transitions: 5
+topology_weight: 0.05
+
+# Floor plan / motion gating (set floor_calibration to enable)
 floor_calibration: null
-spatial_gate_meters: 1.5
-spatial_time_window_frames: 5
+spatial_gate_meters: 1.5               # hard cap on distance from the Kalman-predicted position
+spatial_gate_chi2: 9.21                # 99% Mahalanobis gate
+spatial_time_window_frames: 25
 spatial_bonus: 0.1
+motion_measurement_noise_m: 0.3
+motion_acceleration_noise: 0.01
 trail_length: 50
 
 # Analytics
 segment_gap_seconds: 1.0
 
 device: auto
+cache_clear_interval_frames: 100

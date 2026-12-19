@@ -27,8 +27,8 @@ class TrackAnalytics:
         self.frame_stride = frame_stride
         self.segment_gap_seconds = segment_gap_seconds
         self.observations: list[Observation] = []
-        # global_id -> (quality score, crop image) of the clearest view seen so far
-        self.best_crops: dict[int, tuple[float, np.ndarray]] = {}
+        # (camera_id, local_track_id, online global_id) -> (quality, crop, frame) of its clearest view
+        self.best_crops: dict[tuple[int, int, int], tuple[float, np.ndarray, int]] = {}
 
     def record(
         self,
@@ -40,9 +40,10 @@ class TrackAnalytics:
         local_track_ids: np.ndarray,
         global_ids: dict[int, int | None],
         embeddable_mask: np.ndarray,
+        qualities: np.ndarray,
     ) -> None:
-        for box, confidence, local_id, is_clean_view in zip(
-            boxes_xyxy, confidences, local_track_ids.tolist(), embeddable_mask
+        for box, confidence, local_id, is_clean_view, quality in zip(
+            boxes_xyxy, confidences, local_track_ids.tolist(), embeddable_mask, qualities
         ):
             global_id = global_ids.get(local_id)
             self.observations.append(Observation(
@@ -51,10 +52,10 @@ class TrackAnalytics:
             ))
             if global_id is None or not is_clean_view:
                 continue
-            x1, y1, x2, y2 = box.astype(int)
-            quality = float((x2 - x1) * (y2 - y1) * confidence)
-            if quality > self.best_crops.get(global_id, (0.0, None))[0]:
-                self.best_crops[global_id] = (quality, frame[max(0, y1):y2, max(0, x1):x2].copy())
+            crop_key = (camera_id, local_id, global_id)
+            if quality > self.best_crops.get(crop_key, (0.0, None, 0))[0]:
+                x1, y1, x2, y2 = box.astype(int)
+                self.best_crops[crop_key] = (float(quality), frame[max(0, y1):y2, max(0, x1):x2].copy(), frame_index)
 
     def _seconds(self, camera_id: int, frame_index: int) -> float:
         return frame_index / self.camera_fps[camera_id]
@@ -71,10 +72,10 @@ class TrackAnalytics:
         segments.append((start, previous))
         return segments
 
-    def build_summary(self, resolve: Callable[[int | None], int | None], frames_processed: int) -> dict:
+    def build_summary(self, identity_of: Callable[[Observation], int | None], frames_processed: int) -> dict:
         frames_by_identity_camera: dict[int, dict[int, set[int]]] = defaultdict(lambda: defaultdict(set))
         for observation in self.observations:
-            global_id = resolve(observation.global_id)
+            global_id = identity_of(observation)
             if global_id is not None:
                 frames_by_identity_camera[global_id][observation.camera_id].add(observation.frame_index)
 
@@ -122,26 +123,33 @@ class TrackAnalytics:
         }
 
     def write_reports(
-        self, output_dir: Path, resolve: Callable[[int | None], int | None], frames_processed: int
+        self,
+        output_dir: Path,
+        identity_of: Callable[[Observation], int | None],
+        frames_processed: int,
+        extra_summary: dict | None = None,
     ) -> dict:
+        """identity_of gives an observation's final global ID (after merges and refinement)."""
         with open(output_dir / "Tracks.csv", "w", newline="") as csv_file:
             writer = csv.writer(csv_file)
-            writer.writerow(["camera_id", "frame", "local_track_id", "global_id", "x1", "y1", "x2", "y2", "confidence"])
+            writer.writerow(["camera_id", "frame", "local_track_id", "global_id", "online_global_id",
+                             "x1", "y1", "x2", "y2", "confidence"])
             for observation in self.observations:
                 writer.writerow([
                     observation.camera_id, observation.frame_index, observation.local_track_id,
-                    resolve(observation.global_id), *observation.box_xyxy, observation.confidence,
+                    identity_of(observation), observation.global_id, *observation.box_xyxy, observation.confidence,
                 ])
 
-        summary = self.build_summary(resolve, frames_processed)
+        summary = self.build_summary(identity_of, frames_processed)
+        summary.update(extra_summary or {})
         (output_dir / "Summary.json").write_text(json.dumps(summary, indent=2))
 
-        # Merged identities keep whichever crop is clearest
+        # Each final identity keeps the clearest crop among everything now attributed to it
         resolved_crops: dict[int, tuple[float, np.ndarray]] = {}
-        for global_id, (quality, crop) in self.best_crops.items():
-            resolved_id = resolve(global_id)
-            if quality > resolved_crops.get(resolved_id, (0.0, None))[0]:
-                resolved_crops[resolved_id] = (quality, crop)
+        for (camera_id, local_id, global_id), (quality, crop, frame_index) in self.best_crops.items():
+            final_id = identity_of(Observation(camera_id, frame_index, local_id, global_id, (0, 0, 0, 0), 0.0))
+            if final_id is not None and quality > resolved_crops.get(final_id, (0.0, None))[0]:
+                resolved_crops[final_id] = (quality, crop)
         gallery_dir = output_dir / "Gallery"
         gallery_dir.mkdir(exist_ok=True)
         for global_id, (_, crop) in resolved_crops.items():
