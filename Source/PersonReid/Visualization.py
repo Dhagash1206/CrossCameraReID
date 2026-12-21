@@ -40,3 +40,11 @@ def build_mosaic(frames: list[np.ndarray], tile_height: int = 360) -> np.ndarray
         for frame in frames
     ]
     return np.hstack(resized)
+
+
+def draw_status(canvas: np.ndarray, text: str) -> np.ndarray:
+    """Status line (FPS, identity count) in a dark band along the bottom edge."""
+    height = canvas.shape[0]
+    cv2.rectangle(canvas, (0, height - 28), (canvas.shape[1], height), (20, 20, 20), -1)
+    cv2.putText(canvas, text, (10, height - 9), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1, cv2.LINE_AA)
+    return canvas
